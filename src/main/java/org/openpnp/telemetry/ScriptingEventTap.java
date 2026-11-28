@@ -4,6 +4,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import org.openpnp.machine.reference.ReferenceNozzle;
 import org.openpnp.scripting.Scripting;
 
 /**
@@ -18,6 +19,7 @@ public class ScriptingEventTap implements Scripting.EventListener {
         types.put("Job.Starting", "job.started");
         types.put("Job.Finished", "job.finished");
         types.put("Job.Error", "job.error");
+        types.put("Job.StateChanged", "job.state_changed");
         types.put("Job.Placement.Starting", "placement.started");
         types.put("Job.Placement.Complete", "placement.completed");
         types.put("Job.BeforeDiscard", "part.discard_started");
@@ -37,6 +39,12 @@ public class ScriptingEventTap implements Scripting.EventListener {
         TYPES = Collections.unmodifiableMap(types);
     }
 
+    /**
+     * What a Job.Error is reported as when it is not a failure but the job stopping to ask the
+     * operator to do something by hand, which OpenPnP also raises as an exception.
+     */
+    public static final String OPERATOR_ACTION_REQUIRED = "job.operator_action_required";
+
     private final TelemetryBus bus;
 
     public ScriptingEventTap(TelemetryBus bus) {
@@ -48,11 +56,30 @@ public class ScriptingEventTap implements Scripting.EventListener {
         return TYPES.get(scriptingEvent);
     }
 
+    /**
+     * @return true if the exception, or one it was caused by, is a request for a manual nozzle
+     *         tip change.
+     */
+    static boolean isOperatorPrompt(Object exception) {
+        int depth = 0;
+        for (Object e = exception; e instanceof Throwable && depth < 20; e = ((Throwable) e).getCause(), depth++) {
+            if (e instanceof ReferenceNozzle.ManualLoadException
+                    || e instanceof ReferenceNozzle.ManualUnloadException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     public void scriptingEvent(String event, Map<String, Object> globals) {
         String type = TYPES.get(event);
         if (type == null) {
             return;
+        }
+        if (event.equals("Job.Error") && globals != null
+                && isOperatorPrompt(globals.get("exception"))) {
+            type = OPERATOR_ACTION_REQUIRED;
         }
         Map<String, Object> data = new LinkedHashMap<>();
         if (globals != null) {

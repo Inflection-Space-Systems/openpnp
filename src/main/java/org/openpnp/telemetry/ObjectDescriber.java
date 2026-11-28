@@ -15,6 +15,7 @@ import org.openpnp.model.Placement;
 import org.openpnp.model.PlacementsHolder;
 import org.openpnp.model.PlacementsHolderLocation;
 import org.openpnp.spi.Feeder;
+import org.openpnp.spi.JobProcessor.JobProcessorException;
 import org.openpnp.spi.Nozzle;
 import org.openpnp.spi.PartAlignment.PartAlignmentOffset;
 
@@ -74,6 +75,10 @@ public final class ObjectDescriber {
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("type", throwable.getClass().getSimpleName());
             map.put("message", throwable.getMessage());
+            if (throwable instanceof JobProcessorException) {
+                // Whether the job had to stop for it, rather than carry on with other placements.
+                map.put("interrupting", ((JobProcessorException) throwable).isInterrupting());
+            }
             return map;
         }
         if (value instanceof Identifiable || value instanceof Named) {

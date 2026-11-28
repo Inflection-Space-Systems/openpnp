@@ -74,6 +74,57 @@ public class ScriptingEventTapTest {
         }
     }
 
+    private static TelemetryEvent raiseJobError(Exception exception) throws Exception {
+        try (TelemetryBus bus = new TelemetryBus()) {
+            Scripting scripting = new Scripting(null);
+            scripting.addEventListener(new ScriptingEventTap(bus));
+            Map<String, Object> globals = new HashMap<>();
+            globals.put("exception", exception);
+            scripting.on("Job.Error", globals);
+            return bus.getRecent(0).get(0);
+        }
+    }
+
+    @Test
+    public void requestForAManualNozzleTipChangeIsNotReportedAsAnError() throws Exception {
+        Exception prompt = new org.openpnp.machine.reference.ReferenceNozzle.ManualUnloadException(
+                null, "Task interrupted: Please perform a manual nozzle tip N24 unload");
+        Exception wrapped = new org.openpnp.spi.JobProcessor.JobProcessorException(null, prompt);
+        Exception failure = new org.openpnp.spi.JobProcessor.JobProcessorException(null,
+                new IllegalStateException("vacuum too low"));
+
+        assertEquals("job.operator_action_required", raiseJobError(prompt).getType());
+        TelemetryEvent wrappedEvent = raiseJobError(wrapped);
+        assertEquals("job.operator_action_required", wrappedEvent.getType());
+        assertTrue(((String) ((Map<?, ?>) wrappedEvent.getData().get("exception")).get("message"))
+                .contains("manual nozzle tip N24 unload"));
+        assertEquals(true, ((Map<?, ?>) wrappedEvent.getData().get("exception")).get("interrupting"));
+        TelemetryEvent failureEvent = raiseJobError(failure);
+        assertEquals("job.error", failureEvent.getType());
+        assertEquals(false, ((Map<?, ?>) failureEvent.getData().get("exception")).get("interrupting"));
+        assertEquals("job.error", raiseJobError(new IllegalStateException("plain")).getType());
+        assertEquals("job.error", raiseJobError(null).getType());
+    }
+
+    @Test
+    public void jobStateChangesAreReportedWithTheStateBeforeAndAfter() throws Exception {
+        try (TelemetryBus bus = new TelemetryBus()) {
+            Scripting scripting = new Scripting(null);
+            scripting.addEventListener(new ScriptingEventTap(bus));
+            Map<String, Object> globals = new HashMap<>();
+            globals.put("previousState", "Running");
+            globals.put("state", "Stopping");
+            globals.put("job", null);
+
+            scripting.on("Job.StateChanged", globals);
+
+            TelemetryEvent event = bus.getRecent(0).get(0);
+            assertEquals("job.state_changed", event.getType());
+            assertEquals("Running", event.getData().get("previousState"));
+            assertEquals("Stopping", event.getData().get("state"));
+        }
+    }
+
     @Test
     public void failingListenerDoesNotFailTheOperationThatRaisedTheEvent() throws Exception {
         Scripting scripting = new Scripting(null);
