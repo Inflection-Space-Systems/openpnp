@@ -746,4 +746,38 @@ public class PhotonFeederVisionCalibrationTest {
         serializer.write(feeder, reset);
         assertFalse(reset.toString().contains("vision-pipeline"), reset.toString());
     }
+
+    @Test
+    public void eachMeasurementRaisesAScriptingEventWithWhatWasMeasured() throws Exception {
+        java.util.List<java.util.Map<String, Object>> raised = new java.util.ArrayList<>();
+        org.openpnp.scripting.Scripting.EventListener listener = (event, globals) -> {
+            if (event.equals("Feeder.AfterVisionCalibration")) {
+                raised.add(new java.util.HashMap<>(globals));
+            }
+        };
+        org.openpnp.model.Configuration.get().getScripting().addEventListener(listener);
+        try {
+            feeder.setVisionCalibration(VisionCalibration.EveryFeed);
+            feeder.setVisionMaxCorrection(new Length(1, LengthUnit.Millimeters));
+            show(TapeImages.tapeWithPocketAt(0.20, 0.30));
+            feeder.feed(nozzle);
+            show(TapeImages.tapeWithPocketAt(0, 1.10));
+            assertThrows(VisionCorrectionTooLargeException.class, () -> feeder.feed(nozzle));
+        }
+        finally {
+            org.openpnp.model.Configuration.get().getScripting().removeEventListener(listener);
+        }
+
+        assertEquals(2, raised.size());
+        java.util.Map<String, Object> applied = raised.get(0);
+        assertEquals("applied", applied.get("outcome"));
+        assertEquals(feeder, applied.get("feeder"));
+        assertEquals(0.20, (Double) applied.get("offsetX"), 0.03);
+        assertEquals(0.30, (Double) applied.get("offsetY"), 0.03);
+        assertEquals(1.0, (Double) applied.get("maxCorrection"), 1e-9);
+        assertTrue((Integer) applied.get("holeCount") >= 2);
+        java.util.Map<String, Object> tooLarge = raised.get(1);
+        assertEquals("too_large", tooLarge.get("outcome"));
+        assertEquals(1.10, (Double) tooLarge.get("distance"), 0.03);
+    }
 }

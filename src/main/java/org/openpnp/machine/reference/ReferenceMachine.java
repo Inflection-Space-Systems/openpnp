@@ -116,6 +116,8 @@ import org.openpnp.spi.PropertySheetHolder;
 import org.openpnp.spi.Signaler;
 import org.openpnp.spi.base.AbstractDriver;
 import org.openpnp.spi.base.AbstractMachine;
+import org.openpnp.telemetry.TelemetryService;
+import org.openpnp.telemetry.wizards.TelemetryConfigurationWizard;
 import org.openpnp.spi.base.SimplePropertySheetHolder;
 import org.openpnp.util.Collect;
 import org.openpnp.util.MovableUtils;
@@ -164,6 +166,9 @@ public class ReferenceMachine extends AbstractMachine {
     @Element(required = false)
     private Solutions solutions = new Solutions();
 
+    @Element(required = false)
+    private TelemetryService telemetry = new TelemetryService();
+
     @Deprecated // now in the Solutions object.
     @ElementList(required = false)
     Set<String> dismissedSolutions = null;
@@ -209,7 +214,28 @@ public class ReferenceMachine extends AbstractMachine {
                                  driver = null;
                              }
                          }
+
+                         @Override
+                         public void configurationComplete(Configuration configuration)
+                                 throws Exception {
+                             // Only the machine in use: others are built and thrown away, e.g. on import.
+                             if (configuration.getMachine() != ReferenceMachine.this) {
+                                 return;
+                             }
+                             try {
+                                 telemetry.start(ReferenceMachine.this, configuration.getScripting(),
+                                         configuration.getConfigurationDirectory());
+                             }
+                             catch (Exception e) {
+                                 // Telemetry is an extra: the machine must still start without it.
+                                 Logger.error(e, "Telemetry could not be started");
+                             }
+                         }
                      });
+    }
+
+    public TelemetryService getTelemetry() {
+        return telemetry;
     }
 
     @Override
@@ -410,6 +436,8 @@ public class ReferenceMachine extends AbstractMachine {
     public PropertySheet[] getPropertySheets() {
         return Collect.concat(new PropertySheet[] { 
                     new PropertySheetWizardAdapter(getConfigurationWizard()),
+                    new PropertySheetWizardAdapter(new TelemetryConfigurationWizard(telemetry),
+                            Translations.getString("ReferenceMachine.PropertySheet.Telemetry.title")), //$NON-NLS-1$
                 },
                 getMotionPlanner().getPropertySheets());
     }

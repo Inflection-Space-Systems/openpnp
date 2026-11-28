@@ -167,7 +167,7 @@ public class JobPanel extends JPanel {
 
     private JobProcessor jobProcessor;
     
-    private State state = State.Stopped;
+    private volatile State state = State.Stopped;
     
     public JobPanel(Configuration configuration, MainFrame frame) {
         this.configuration = configuration;
@@ -562,6 +562,13 @@ public class JobPanel extends JPanel {
 
     public Job getJob() {
         return job;
+    }
+
+    /**
+     * @return the name of the state the job is in: Stopped, Paused, Running, Pausing or Stopping.
+     */
+    public String getJobStateName() {
+        return state.name();
     }
 
     public void setJob(Job job) {
