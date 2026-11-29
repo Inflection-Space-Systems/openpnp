@@ -19,6 +19,7 @@ import org.openpnp.spi.Head;
 import org.openpnp.spi.Machine;
 import org.openpnp.spi.Nozzle;
 import org.openpnp.telemetry.ObjectDescriber;
+import org.openpnp.telemetry.SessionStats;
 import org.openpnp.telemetry.TelemetryBus;
 
 /**
@@ -36,13 +37,44 @@ public class MachineSnapshot {
     private final TelemetryBus bus;
     private final Supplier<Job> jobSupplier;
     private final Supplier<String> jobStateSupplier;
+    private final SessionStats stats;
 
     public MachineSnapshot(Machine machine, TelemetryBus bus, Supplier<Job> jobSupplier,
             Supplier<String> jobStateSupplier) {
+        this(machine, bus, jobSupplier, jobStateSupplier, null);
+    }
+
+    /**
+     * @param stats the session's running totals, for {@link #overview}; null leaves the overview
+     *        without faults and pace.
+     */
+    public MachineSnapshot(Machine machine, TelemetryBus bus, Supplier<Job> jobSupplier,
+            Supplier<String> jobStateSupplier, SessionStats stats) {
         this.machine = machine;
         this.bus = bus;
         this.jobSupplier = jobSupplier;
         this.jobStateSupplier = jobStateSupplier;
+        this.stats = stats;
+    }
+
+    /**
+     * @return the status, with progress through the job, the feeders that are disabled or have
+     *         reported faults, and the latest faults: what the built-in status page shows.
+     */
+    public Map<String, Object> overview() {
+        return readConsistently(() -> {
+            Map<String, Object> map = status();
+            Job job = jobSupplier.get();
+            @SuppressWarnings("unchecked")
+            Map<String, Object> jobState = (Map<String, Object>) map.get("job");
+            jobState.put("loaded", job != null);
+            Instant now = Instant.now();
+            if (stats != null) {
+                stats.syncJobState(jobStateSupplier.get(), now);
+            }
+            map.putAll(Overview.read(machine, job, stats, now));
+            return map;
+        });
     }
 
     public Map<String, Object> status() {
@@ -114,12 +146,14 @@ public class MachineSnapshot {
     private static final int READ_ATTEMPTS = 5;
 
     private static <T> T readConsistently(Supplier<T> reader) {
-        java.util.ConcurrentModificationException last = null;
+        // The job and machine threads change what is read here without locks. A read that trips
+        // over a change, whichever way it shows, is simply made again.
+        RuntimeException last = null;
         for (int attempt = 0; attempt < READ_ATTEMPTS; attempt++) {
             try {
                 return reader.get();
             }
-            catch (java.util.ConcurrentModificationException e) {
+            catch (RuntimeException e) {
                 last = e;
             }
         }

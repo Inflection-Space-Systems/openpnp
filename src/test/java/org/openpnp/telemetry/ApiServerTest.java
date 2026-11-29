@@ -35,6 +35,7 @@ import org.openpnp.model.Job;
 import org.openpnp.model.Part;
 import org.openpnp.model.Placement;
 import org.openpnp.spi.Camera;
+import org.openpnp.spi.Feeder;
 import org.openpnp.spi.Machine;
 import org.openpnp.telemetry.api.ApiServer;
 import org.openpnp.telemetry.api.MachineSnapshot;
@@ -45,6 +46,7 @@ import com.google.gson.Gson;
 @org.junit.jupiter.api.Timeout(30)
 public class ApiServerTest {
     private TelemetryBus bus;
+    private SessionStats stats;
     private ApiServer server;
     private Machine machine;
     private Job job;
@@ -57,7 +59,9 @@ public class ApiServerTest {
         Configuration.get().load();
         machine = Configuration.get().getMachine();
         bus = new TelemetryBus();
-        server = new ApiServer(0, bus, new MachineSnapshot(machine, bus, () -> job, () -> "Stopped"));
+        stats = new SessionStats();
+        bus.subscribe(stats);
+        server = new ApiServer(0, bus, new MachineSnapshot(machine, bus, () -> job, () -> "Stopped", stats));
         client = HttpClient.newHttpClient();
     }
 
@@ -348,12 +352,141 @@ public class ApiServerTest {
     }
 
     @Test
+    public void overviewReportsProgressAndTheFeedersThatNeedAttention() throws Exception {
+        List<Feeder> feeders = machine.getFeeders();
+        assertTrue(feeders.size() >= 2, "the default machine has feeders to test with");
+        Feeder needed = feeders.get(0);
+        Feeder faulty = feeders.get(1);
+        Part part = new Part("ONLY-ON-ONE-FEEDER");
+        needed.setPart(part);
+        needed.setEnabled(false);
+        faulty.setPart(new Part("SOMETHING-ELSE"));
+        faulty.setEnabled(true);
+        Board board = new Board();
+        for (String id : new String[] {"R1", "R2", "R3"}) {
+            Placement placement = new Placement(id);
+            placement.setPart(part);
+            board.addPlacement(placement);
+        }
+        BoardLocation boardLocation = new BoardLocation(board);
+        job = new Job();
+        job.addBoardOrPanelLocation(boardLocation);
+        job.storePlacedStatus(boardLocation, "R2", true);
+        Map<String, Object> fault = new java.util.HashMap<>();
+        fault.put("feeder", ObjectDescriber.feeder(faulty));
+        fault.put("exception", Collections.singletonMap("message", "No part vacuum-detected after pick."));
+        bus.publish("feeder.fault", fault);
+        assertTrue(bus.awaitDelivery(2000));
+
+        Map<?, ?> overview = (Map<?, ?>) data("/api/v1/overview");
+
+        assertEquals("Stopped", ((Map<?, ?>) overview.get("job")).get("state"));
+        Map<?, ?> progress = (Map<?, ?>) overview.get("progress");
+        assertEquals(3.0, progress.get("placements"));
+        assertEquals(1.0, progress.get("placed"));
+        assertEquals(2.0, progress.get("remaining"));
+        assertEquals(33.3, (Double) progress.get("percent"), 0.05);
+        assertNull(progress.get("perMinute"));
+        List<?> boards = (List<?>) overview.get("boards");
+        assertEquals(1, boards.size());
+        assertEquals(1.0, ((Map<?, ?>) boards.get(0)).get("placed"));
+        Map<?, ?> feederSummary = (Map<?, ?>) overview.get("feeders");
+        assertEquals((double) feeders.size(), feederSummary.get("total"));
+        assertEquals(1.0, feederSummary.get("blocking"));
+        assertEquals(2.0, feederSummary.get("placementsBlocked"));
+        assertEquals(1.0, feederSummary.get("faulted"));
+        List<?> attention = (List<?>) feederSummary.get("attention");
+        Map<?, ?> first = (Map<?, ?>) attention.get(0);
+        assertEquals(needed.getName(), first.get("name"));
+        assertEquals("Disabled, job needs it", first.get("state"));
+        assertEquals(2.0, first.get("remaining"));
+        Map<?, ?> second = (Map<?, ?>) attention.get(1);
+        assertEquals(faulty.getName(), second.get("name"));
+        assertEquals("Faults", second.get("state"));
+        assertEquals(1.0, second.get("faults"));
+        assertEquals("No part vacuum-detected after pick.", second.get("lastFault"));
+        Map<?, ?> faults = (Map<?, ?>) overview.get("faults");
+        assertEquals(1.0, faults.get("total"));
+        assertEquals("Feeder fault", ((Map<?, ?>) ((List<?>) faults.get("recent")).get(0)).get("kind"));
+    }
+
+    @Test
+    public void disabledFeederIsNotBlockingWhenAnotherFeederHasItsPart() throws Exception {
+        List<Feeder> feeders = machine.getFeeders();
+        Part part = new Part("ON-TWO-FEEDERS");
+        feeders.get(0).setPart(part);
+        feeders.get(0).setEnabled(false);
+        feeders.get(1).setPart(part);
+        feeders.get(1).setEnabled(true);
+        Board board = new Board();
+        Placement placement = new Placement("R1");
+        placement.setPart(part);
+        board.addPlacement(placement);
+        job = new Job();
+        job.addBoardOrPanelLocation(new BoardLocation(board));
+
+        Map<?, ?> feederSummary = (Map<?, ?>) ((Map<?, ?>) data("/api/v1/overview")).get("feeders");
+
+        assertEquals(0.0, feederSummary.get("blocking"));
+        assertEquals(0.0, feederSummary.get("placementsBlocked"));
+        Map<?, ?> first = (Map<?, ?>) ((List<?>) feederSummary.get("attention")).get(0);
+        assertEquals("Disabled", first.get("state"));
+    }
+
+    @Test
+    public void overviewWithoutAJobStillAnswers() throws Exception {
+        Map<?, ?> overview = (Map<?, ?>) data("/api/v1/overview");
+
+        assertEquals(false, ((Map<?, ?>) overview.get("job")).get("loaded"));
+        assertEquals(0.0, ((Map<?, ?>) overview.get("progress")).get("placements"));
+        assertNull(((Map<?, ?>) overview.get("progress")).get("percent"));
+    }
+
+    @Test
+    public void statusPageIsServedAtTheRoot() throws Exception {
+        for (String path : new String[] {"/", "/dashboard"}) {
+            HttpResponse<String> response = get(path);
+
+            assertEquals(200, response.statusCode());
+            assertTrue(response.headers().firstValue("Content-Type").get().startsWith("text/html"));
+            assertTrue(response.headers().firstValue("Content-Security-Policy").get().contains("default-src 'none'"));
+            assertEquals("no-store", response.headers().firstValue("Cache-Control").get());
+            assertTrue(response.body().contains("api/v1/overview"), "the page reads the overview");
+            assertFalse(response.body().contains("innerHTML"), "the page never writes data as HTML");
+            assertTrue(response.body().contains("id=\"sound\""), "the page has the fault sound switch");
+        }
+    }
+
+    @Test
+    public void thePagesOwnRequestsAreAnsweredButOtherPagesAreStillRefused() throws Exception {
+        String own = "http://127.0.0.1:" + server.getPort();
+        assertEquals(200, client.send(HttpRequest.newBuilder(uri("/api/v1/overview"))
+                .header("Sec-Fetch-Site", "same-origin").build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertEquals(200, client.send(HttpRequest.newBuilder(uri("/api/v1/overview"))
+                .header("Sec-Fetch-Site", "same-origin").header("Origin", own).build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertEquals(403, client.send(HttpRequest.newBuilder(uri("/api/v1/overview"))
+                .header("Sec-Fetch-Site", "same-site").build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertEquals(403, client.send(HttpRequest.newBuilder(uri("/api/v1/overview"))
+                .header("Origin", "http://127.0.0.1:" + (server.getPort() + 1)).build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertEquals(403, client.send(HttpRequest.newBuilder(uri("/api/v1/overview"))
+                .header("Sec-Fetch-Site", "cross-site").header("Origin", own).build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertEquals(403, client.send(HttpRequest.newBuilder(uri("/"))
+                .header("Sec-Fetch-Site", "cross-site").build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode());
+    }
+
+    @Test
     public void unknownPathsAreNotFound() throws Exception {
         assertEquals(404, get("/api/v1/nothing").statusCode());
-        assertEquals(404, get("/").statusCode());
+        assertEquals(404, get("/nothing").statusCode());
         assertEquals(404, get("/api/v2/status").statusCode());
-        assertEquals(7, ((List<?>) data("/api/v1")).size());
-        assertEquals(7, ((List<?>) data("/api/v1/")).size());
+        assertEquals(8, ((List<?>) data("/api/v1")).size());
+        assertEquals(8, ((List<?>) data("/api/v1/")).size());
     }
 
     private String rawRequest(String hostHeader) throws Exception {

@@ -44,6 +44,7 @@ public class TelemetryService extends AbstractModelObject {
     private ScriptingEventTap scriptingTap;
     private MachineEventTap machineTap;
     private TelemetryBus.Subscription logSubscription;
+    private TelemetryBus.Subscription statsSubscription;
     private TelemetryFileLog fileLog;
     private ApiServer apiServer;
 
@@ -124,10 +125,12 @@ public class TelemetryService extends AbstractModelObject {
                 Logger.info("Telemetry is being logged to {}", fileLog.getFile());
             }
             if (apiEnabled) {
+                SessionStats stats = new SessionStats();
+                statsSubscription = bus.subscribe(stats);
                 apiServer = new ApiServer(apiPort, bus,
-                        new MachineSnapshot(machine, bus, jobSupplier, jobStateSupplier));
-                Logger.info("Telemetry API is listening on http://localhost:{}{}",
-                        apiServer.getPort(), ApiServer.PREFIX);
+                        new MachineSnapshot(machine, bus, jobSupplier, jobStateSupplier, stats));
+                Logger.info("Telemetry API is listening on http://localhost:{}{}, with a status page at http://localhost:{}/",
+                        apiServer.getPort(), ApiServer.PREFIX, apiServer.getPort());
             }
             scriptingTap = new ScriptingEventTap(bus);
             scripting.addEventListener(scriptingTap);
@@ -175,6 +178,10 @@ public class TelemetryService extends AbstractModelObject {
         if (logSubscription != null) {
             logSubscription.close();
             logSubscription = null;
+        }
+        if (statsSubscription != null) {
+            statsSubscription.close();
+            statsSubscription = null;
         }
         if (fileLog != null) {
             fileLog.close();

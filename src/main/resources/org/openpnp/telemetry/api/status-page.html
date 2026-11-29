@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenPnP job status</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #ffffff; --line: #d9dde3; --fg: #171b21; --muted: #5d6673;
+    --ok: #17794a; --warn: #9a5b00; --bad: #b3261e; --bar: #2f6fde; --track: #e3e7ec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #101317; --panel: #191d23; --line: #2c333c; --fg: #eceff3; --muted: #9aa4b1;
+      --ok: #55c58b; --warn: #e6a94a; --bad: #ff7a70; --bar: #6ea0ff; --track: #2a3038;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; gap: 14px; }
+  .stack { display: grid; gap: 14px; min-width: 0; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0; }
+  h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  .grow { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+  button.pill { background: none; font: inherit; font-weight: 600; cursor: pointer; }
+  button.pill:focus-visible { outline: 2px solid var(--bar); outline-offset: 2px; }
+  .pill { display: inline-block; padding: 2px 12px; border-radius: 999px; border: 1.5px solid currentColor;
+    font-weight: 600; white-space: nowrap; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } .quiet { color: var(--muted); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  .lost { border-color: var(--bad); color: var(--bad); font-weight: 600; }
+  .stale { opacity: 0.45; }
+  .progress-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
+  .big { font-size: 44px; font-weight: 650; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .track { height: 18px; border-radius: 9px; background: var(--track); overflow: hidden; margin-top: 10px; }
+  .fill { height: 100%; width: 0; background: var(--bar); border-radius: 9px; transition: width 0.6s ease; }
+  @media (prefers-reduced-motion: reduce) { .fill { transition: none; } }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; }
+  .num { font-size: 30px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .scroll { overflow: auto; max-height: 420px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+  th { position: sticky; top: 0; background: var(--panel); text-align: left; font-weight: 600; color: var(--muted);
+    padding: 5px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 5px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .r { text-align: right; } .nw { white-space: nowrap; } .msg { min-width: 22ch; }
+  tr.fresh td { background: color-mix(in srgb, var(--warn) 12%, transparent); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>OpenPnP job status</h1>
+    <span id="state" class="pill quiet">&mdash;</span>
+    <span id="job" class="muted grow"></span>
+    <span id="updated" class="muted small"></span>
+    <button id="sound" type="button" class="pill small quiet" aria-pressed="false">Sound off</button>
+  </header>
+
+  <div id="lost" class="panel lost" hidden></div>
+
+  <div id="live" class="stack">
+    <div class="stack">
+      <section class="panel">
+        <div class="progress-top">
+          <div><span id="percent" class="big">&mdash;</span> <span class="muted">placed</span></div>
+          <div id="pace" class="muted"></div>
+        </div>
+        <div class="track" role="img" id="track" aria-label="Job progress"><div id="fill" class="fill"></div></div>
+      </section>
+
+      <div class="tiles">
+        <section class="panel">
+          <div class="muted small">Disabled feeders the job needs</div>
+          <div id="blocking" class="num">&mdash;</div>
+          <div id="blocking-note" class="muted small"></div>
+        </section>
+        <section class="panel">
+          <div class="muted small">Feeders with faults</div>
+          <div id="faulted" class="num">&mdash;</div>
+          <div id="faulted-note" class="muted small"></div>
+        </section>
+        <section class="panel">
+          <div class="muted small">Faults and prompts</div>
+          <div id="faults" class="num">&mdash;</div>
+          <div id="faults-note" class="muted small"></div>
+        </section>
+        <section class="panel">
+          <div class="muted small">Time spent running</div>
+          <div id="running" class="num">&mdash;</div>
+          <div class="muted small">Pauses and stops are left out</div>
+        </section>
+      </div>
+
+      <section class="panel">
+        <h2>Feeders needing attention</h2>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Feeder</th><th>State</th><th class="r">Faults</th><th class="r">To place</th><th>Part</th><th>Last fault</th></tr></thead>
+            <tbody id="attention"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Faults and prompts, newest first</h2>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Time</th><th>Kind</th><th>Feeder</th><th>Message</th></tr></thead>
+            <tbody id="fault-rows"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel" id="boards-panel" hidden>
+        <h2>Boards in the job</h2>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Board</th><th>In this run</th><th class="r">Placed</th><th class="r">Placements</th></tr></thead>
+            <tbody id="boards"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <div class="muted small" id="foot"></div>
+    </div>
+  </div>
+</main>
+
+<script>
+(function () {
+  'use strict';
+  // Everything shown comes from one read-only request, repeated. Values are written as text only.
+  var POLL_MS = 2000;
+  var TIMEOUT_MS = 5000;
+  var FRESH_MS = 5 * 60 * 1000;
+  var lastGood = null;
+
+  function el(id) { return document.getElementById(id); }
+  function text(id, value) { el(id).textContent = value; }
+  function clock(date) { return date.toLocaleTimeString([], {hour12: false}); }
+  function count(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+  function cell(value, cls) {
+    var td = document.createElement('td');
+    if (cls) { td.className = cls; }
+    td.textContent = value == null ? '' : String(value);
+    return td;
+  }
+
+  function pill(value, cls) {
+    var td = document.createElement('td');
+    var span = document.createElement('span');
+    span.className = 'pill small ' + cls;
+    span.textContent = value;
+    td.appendChild(span);
+    return td;
+  }
+
+  function rows(id, items, columns, empty, build) {
+    var body = el(id);
+    body.replaceChildren();
+    if (!items.length) {
+      var tr = document.createElement('tr');
+      var td = cell(empty, 'muted');
+      td.colSpan = columns;
+      tr.appendChild(td);
+      body.appendChild(tr);
+      return;
+    }
+    items.forEach(function (item) {
+      var tr = document.createElement('tr');
+      build(item, tr).forEach(function (td) { tr.appendChild(td); });
+      body.appendChild(tr);
+    });
+  }
+
+  var STATE_CLASS = {Running: 'ok', Paused: 'warn', Pausing: 'warn', Stopping: 'warn', Stopped: 'quiet'};
+  var FEEDER_CLASS = ['bad', 'warn', 'quiet'];
+  var KIND_CLASS = {'Feeder fault': 'warn', 'Hole vision rejected': 'warn', 'Job error': 'bad', 'Operator prompt': 'quiet'};
+
+  // A sad sound for each new fault. Browsers only let a page make sound once it has been
+  // clicked, so the sound is switched on with the button and has to be switched on again after
+  // a reload if the browser asks for it.
+  var SOUND_KEY = 'openpnp-status-sound';
+  var SILENT_KINDS = {'Operator prompt': true};
+  var audio = null;
+  var soundOn = false;
+  var faultRun = null;
+  var lastFaultSeq = null;
+
+  function remembered() {
+    try { return localStorage.getItem(SOUND_KEY) === 'on'; } catch (e) { return false; }
+  }
+
+  function showSound() {
+    var waiting = soundOn && audio && audio.state !== 'running';
+    el('sound').className = 'pill small ' + (soundOn && !waiting ? 'ok' : 'quiet');
+    el('sound').setAttribute('aria-pressed', soundOn ? 'true' : 'false');
+    text('sound', !soundOn ? 'Sound off' : waiting ? 'Sound on: click the page once' : 'Sound on');
+  }
+
+  function setSound(on, play) {
+    soundOn = on;
+    try { localStorage.setItem(SOUND_KEY, on ? 'on' : 'off'); } catch (e) { /* not remembered */ }
+    var Context = window.AudioContext || window.webkitAudioContext;
+    if (on && !audio && Context) { audio = new Context(); }
+    if (on && audio) {
+      audio.resume().then(function () {
+        showSound();
+        if (play) { sadSound(); }
+      }, showSound);
+    }
+    showSound();
+  }
+
+  // Four falling notes, the last one long and sagging.
+  function sadSound() {
+    if (!soundOn || !audio || audio.state !== 'running') { return; }
+    var notes = [[293.66, 0.28], [277.18, 0.28], [261.63, 0.28], [246.94, 0.9]];
+    var at = audio.currentTime + 0.03;
+    var filter = audio.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 1100;
+    filter.connect(audio.destination);
+    notes.forEach(function (note, i) {
+      var osc = audio.createOscillator();
+      var gain = audio.createGain();
+      var length = note[1];
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(note[0], at);
+      osc.frequency.linearRampToValueAtTime(note[0] * (i === notes.length - 1 ? 0.84 : 0.97), at + length);
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(0.22, at + 0.03);
+      gain.gain.setValueAtTime(0.22, at + length * 0.6);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + length);
+      osc.connect(gain);
+      gain.connect(filter);
+      osc.start(at);
+      osc.stop(at + length + 0.02);
+      at += length + 0.04;
+    });
+  }
+
+  // Faults already there when the page opens are not news; neither are those of an earlier run.
+  function noticeFaults(o) {
+    var newest = 0;
+    var news = false;
+    o.faults.recent.forEach(function (fault) {
+      newest = Math.max(newest, fault.seq);
+      if (lastFaultSeq != null && fault.seq > lastFaultSeq && !SILENT_KINDS[fault.kind]) { news = true; }
+    });
+    if (faultRun !== o.telemetry.run) {
+      faultRun = o.telemetry.run;
+      news = false;
+    }
+    lastFaultSeq = newest;
+    if (news) { sadSound(); }
+  }
+
+  el('sound').addEventListener('click', function (event) {
+    event.stopPropagation();
+    // Switching it on plays the sound once, so it is known to work.
+    setSound(!soundOn || (audio && audio.state !== 'running'), true);
+  });
+  document.addEventListener('click', function () {
+    if (soundOn && audio && audio.state !== 'running') { audio.resume().then(showSound, showSound); }
+  });
+  if (remembered()) { setSound(true, false); }
+
+  function show(o) {
+    noticeFaults(o);
+    var now = new Date(o.time);
+    var state = o.job.state || 'No job tab';
+    el('state').className = 'pill ' + (STATE_CLASS[state] || 'quiet');
+    text('state', state);
+    text('job', o.job.file ? o.job.file.split(/[\\/]/).pop() : (o.job.loaded ? 'Unsaved job' : 'No job loaded'));
+    text('updated', 'Updated ' + clock(now));
+    document.title = (o.progress.percent == null ? '' : Math.round(o.progress.percent) + '% ') + state + ' - OpenPnP';
+
+    var p = o.progress;
+    text('percent', p.percent == null ? '—' : p.percent.toFixed(1) + '%');
+    el('fill').style.width = (p.percent == null ? 0 : Math.max(0, Math.min(100, p.percent))) + '%';
+    el('track').setAttribute('aria-label', p.placed + ' of ' + p.placements + ' placements done');
+    var pace = p.placed + ' of ' + p.placements + ' placed, ' + p.remaining + ' to go';
+    if (p.perMinute != null && p.remaining > 0) {
+      pace += '. ' + p.perMinute.toFixed(1) + ' a minute while running: about ' + count(p.minutesLeft, 'minute', 'minutes') + ' of running left';
+    }
+    text('pace', pace);
+    text('running', p.runningMinutes == null ? '—' : p.runningMinutes.toFixed(1) + ' min');
+
+    var f = o.feeders;
+    text('blocking', f.blocking);
+    el('blocking').className = 'num' + (f.blocking > 0 || f.placementsBlocked > 0 ? ' bad' : '');
+    text('blocking-note', f.placementsBlocked > 0
+        ? count(f.placementsBlocked, 'placement has', 'placements have') + ' no enabled feeder'
+        : count(f.disabled, 'feeder', 'feeders') + ' disabled in all');
+    text('faulted', f.faulted);
+    el('faulted').className = 'num' + (f.faulted > 0 ? ' warn' : '');
+    text('faulted-note', 'of ' + count(f.total, 'feeder', 'feeders'));
+    text('faults', o.faults.total);
+    text('faults-note', o.faults.fromFeeders + ' from feeders, since OpenPnP started');
+
+    rows('attention', f.attention, 6, 'No feeder is disabled or has reported a fault.', function (r) {
+      return [cell(r.name), pill(r.state, FEEDER_CLASS[r.rank] || 'quiet'), cell(r.faults, 'r'), cell(r.remaining, 'r'),
+        cell(r.part, 'nw'), cell(r.lastFault ? clock(new Date(r.lastFaultTime)) + '  ' + r.lastFault : '', 'msg')];
+    });
+    rows('fault-rows', o.faults.recent, 4, 'No faults or prompts since OpenPnP started.', function (r, tr) {
+      if (now - new Date(r.time) < FRESH_MS) { tr.className = 'fresh'; }
+      return [cell(clock(new Date(r.time)), 'nw'), pill(r.kind, KIND_CLASS[r.kind] || 'quiet'), cell(r.feeder), cell(r.message, 'msg')];
+    });
+    el('boards-panel').hidden = o.boards.length < 2;
+    rows('boards', o.boards, 4, 'No job is loaded.', function (r) {
+      return [cell(r.id, 'nw'), pill(r.enabled ? 'Yes' : 'Switched off', r.enabled ? 'ok' : 'quiet'), cell(r.placed, 'r'), cell(r.placements, 'r')];
+    });
+    text('foot', 'OpenPnP ' + o.version + '. Machine ' + (o.machine.enabled ? 'enabled' : 'disabled')
+        + (o.machine.homed ? ', homed' : ', not homed') + '. ' + count(o.telemetry.dropped, 'event', 'events') + ' dropped.');
+  }
+
+  function lost(reason) {
+    el('lost').hidden = false;
+    text('lost', 'No answer from OpenPnP' + (lastGood ? ' since ' + clock(lastGood) : '') + '. ' + reason
+        + ' What is shown below is the last reading.');
+    el('live').className = 'stack stale';
+  }
+
+  function poll() {
+    // A request that hangs is given up on, so a stalled server shows as lost rather than as current.
+    var abort = new AbortController();
+    var timer = setTimeout(function () { abort.abort(); }, TIMEOUT_MS);
+    fetch('/api/v1/overview', {cache: 'no-store', signal: abort.signal}).then(function (response) {
+      return response.json().then(function (body) {
+        if (!response.ok || !body.success) { throw new Error(body.error || ('HTTP ' + response.status)); }
+        return body.data;
+      });
+    }).then(function (overview) {
+      lastGood = new Date();
+      try {
+        show(overview);
+        el('lost').hidden = true;
+        el('live').className = 'stack';
+      }
+      catch (error) {
+        el('lost').hidden = false;
+        text('lost', 'OpenPnP answered, but this page could not show the answer (' + error.message
+            + '). Reload the page; what is shown below may be incomplete.');
+      }
+    }, function (error) {
+      lost(error && error.name === 'AbortError' ? 'The request timed out.'
+          : String(error && error.message ? error.message : error) + '.');
+    }).then(function () {
+      clearTimeout(timer);
+      setTimeout(poll, POLL_MS);
+    });
+  }
+
+  poll();
+})();
+</script>
+</body>
+</html>

@@ -4,6 +4,7 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -36,18 +37,21 @@ import com.sun.net.httpserver.HttpServer;
 /**
  * A read-only HTTP API on this computer's loopback address: the state of the machine, the job and
  * the feeders as JSON, camera frames as JPEG, and telemetry events as a list or a live stream.
+ * At its root it serves a status page that shows the overview and refreshes itself.
  *
- * It answers GET only and listens only on the loopback address. Two checks keep web pages out,
- * since a browser on this computer can reach the loopback address too: requests whose Host header
- * names anything but this computer are refused (a page reaching it under another name), and so
- * are requests a browser marks as coming from a page (an Origin header, or Sec-Fetch-Site other
- * than "none"). There is no login: any program running on this computer can read from it.
+ * It answers GET only and listens only on the loopback address. Two checks keep other web pages
+ * out, since a browser on this computer can reach the loopback address too: requests whose Host
+ * header names anything but this computer are refused (a page reaching it under another name),
+ * and so are requests a browser marks as coming from any page but the status page itself (an
+ * Origin that is not this server, or Sec-Fetch-Site other than "none" or "same-origin"). There
+ * is no login: any program running on this computer can read from it.
  */
 public class ApiServer implements AutoCloseable {
     public static final String PREFIX = "/api/v1";
     static final int MAX_STREAMS = 8;
     static final int MAX_THREADS = MAX_STREAMS + 8;
     static final int DEFAULT_EVENT_LIMIT = 500;
+    private static final String PAGE_RESOURCE = "status-page.html";
     private static final int STREAM_QUEUE_CAPACITY = 2000;
     private static final long HEARTBEAT_MILLIS = 15000;
 
@@ -128,6 +132,10 @@ public class ApiServer implements AutoCloseable {
         if (path.endsWith("/") && path.length() > 1) {
             path = path.substring(0, path.length() - 1);
         }
+        if (path.equals("/") || path.equals("/dashboard")) {
+            sendPage(exchange);
+            return;
+        }
         if (!path.startsWith(PREFIX)) {
             sendError(exchange, 404, "Not found. The API is under " + PREFIX + ".");
             return;
@@ -146,6 +154,9 @@ public class ApiServer implements AutoCloseable {
         }
         else if (rest.equals("/status")) {
             sendData(exchange, snapshot.status());
+        }
+        else if (rest.equals("/overview")) {
+            sendData(exchange, snapshot.overview());
         }
         else if (rest.equals("/machine")) {
             sendData(exchange, snapshot.machine());
@@ -174,6 +185,7 @@ public class ApiServer implements AutoCloseable {
     private static List<String> index() {
         return Arrays.asList(
                 PREFIX + "/status",
+                PREFIX + "/overview",
                 PREFIX + "/machine",
                 PREFIX + "/job",
                 PREFIX + "/feeders",
@@ -182,10 +194,45 @@ public class ApiServer implements AutoCloseable {
                 PREFIX + "/events/stream?since={seq}");
     }
 
+    /**
+     * @return whether a browser marks the request as made by a web page other than the status
+     *         page this server serves itself. That page's own requests are same-origin; when a
+     *         browser adds an Origin header to them it is this server's own address.
+     */
     private static boolean isFromWebPage(HttpExchange exchange) {
         String site = exchange.getRequestHeaders().getFirst("Sec-Fetch-Site");
-        return exchange.getRequestHeaders().getFirst("Origin") != null
-                || (site != null && !site.trim().equalsIgnoreCase("none"));
+        if (site != null && !site.trim().equalsIgnoreCase("none")
+                && !site.trim().equalsIgnoreCase("same-origin")) {
+            return true;
+        }
+        String origin = exchange.getRequestHeaders().getFirst("Origin");
+        String host = exchange.getRequestHeaders().getFirst("Host");
+        return origin != null && !origin.trim().equalsIgnoreCase("http://" + (host == null ? "" : host.trim()));
+    }
+
+    /** The status page: one file, with its script and styles inside it. */
+    private static byte[] readPage() throws IOException {
+        try (InputStream in = ApiServer.class.getResourceAsStream(PAGE_RESOURCE)) {
+            if (in == null) {
+                throw new IOException("The status page " + PAGE_RESOURCE + " is missing from this build.");
+            }
+            return in.readAllBytes();
+        }
+    }
+
+    private void sendPage(HttpExchange exchange) throws IOException {
+        byte[] bytes = readPage();
+        exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        // The page may run its own script and read this server, and nothing else at all.
+        exchange.getResponseHeaders().set("Content-Security-Policy",
+                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                        + "connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; "
+                        + "frame-ancestors 'none'");
+        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        exchange.getResponseHeaders().set("Referrer-Policy", "no-referrer");
+        exchange.sendResponseHeaders(200, bytes.length);
+        exchange.getResponseBody().write(bytes);
     }
 
     static boolean isLocalHost(String hostHeader) {
