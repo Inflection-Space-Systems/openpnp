@@ -38,7 +38,9 @@ import javax.swing.*;
 import java.awt.image.BufferedImage;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -520,12 +522,14 @@ public class PhotonFeeder extends ReferenceFeeder {
             }
             Logger.warn("Feeder {}: {} Picking with {}.", getName(), e.getMessage(),
                     getVisionOffset() == null ? "no correction" : "the previous correction");
+            fireVisionCalibrated("no_holes", null);
             return null;
         }
 
         double limit = visionMaxCorrection.convertToUnits(LengthUnit.Millimeters).getValue();
         if (measurement.getDistance() > limit) {
             setVisionOffset(null, null);
+            fireVisionCalibrated("too_large", measurement);
             throw new VisionCorrectionTooLargeException(String.format(
                     "Feeder %s: the pocket is %.2f mm from the configured pick location (X %+.2f, Y %+.2f), "
                     + "more than the maximum correction of %.2f mm. "
@@ -538,7 +542,35 @@ public class PhotonFeeder extends ReferenceFeeder {
                 measurement.getOffsetY(), 0, 0), base);
         feedsSinceVisionCalibration = 0;
         pickFailedSinceVisionCalibration = false;
+        fireVisionCalibrated("applied", measurement);
         return measurement;
+    }
+
+    /**
+     * Raise the Feeder.AfterVisionCalibration scripting event with what was measured.
+     * 
+     * @param outcome "applied", "too_large" (beyond the maximum correction, nothing applied) or
+     *        "no_holes" (nothing measured; the feeder is set to carry on).
+     */
+    private void fireVisionCalibrated(String outcome, TapeHoleLocator.Measurement measurement) {
+        Map<String, Object> globals = new HashMap<>();
+        globals.put("feeder", this);
+        globals.put("part", getPart());
+        globals.put("outcome", outcome);
+        globals.put("maxCorrection", visionMaxCorrection.convertToUnits(LengthUnit.Millimeters).getValue());
+        if (measurement != null) {
+            globals.put("offsetX", measurement.getOffsetX());
+            globals.put("offsetY", measurement.getOffsetY());
+            globals.put("distance", measurement.getDistance());
+            globals.put("holeCount", measurement.getHoleCount());
+            globals.put("tapeAngle", measurement.getTapeAngle());
+        }
+        try {
+            Configuration.get().getScripting().on("Feeder.AfterVisionCalibration", globals);
+        }
+        catch (Exception e) {
+            Logger.warn(e, "Feeder {}: the Feeder.AfterVisionCalibration script failed", getName());
+        }
     }
 
     protected void moveCameraTo(Camera camera, Location location) throws Exception {

@@ -235,8 +235,34 @@ public class Scripting {
         }
     }
 
+    /**
+     * Told of every event raised for scripts, whether or not a script exists for it.
+     */
+    public interface EventListener {
+        void scriptingEvent(String event, Map<String, Object> globals);
+    }
+
+    private final List<EventListener> eventListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    public void addEventListener(EventListener listener) {
+        eventListeners.add(listener);
+    }
+
+    public void removeEventListener(EventListener listener) {
+        eventListeners.remove(listener);
+    }
+
     public void on(String event, Map<String, Object> globals) throws Exception {
         Logger.trace("Scripting.on " + event);
+        for (EventListener listener : eventListeners) {
+            try {
+                listener.scriptingEvent(event, globals);
+            }
+            catch (Throwable t) {
+                // A listener must never be able to stop the machine operation that raised the event.
+                Logger.warn(t, "Scripting event listener failed on {}", event);
+            }
+        }
         if (eventsDirectory == null) {
             return;
         }

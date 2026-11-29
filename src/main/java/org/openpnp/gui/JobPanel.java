@@ -167,7 +167,7 @@ public class JobPanel extends JPanel {
 
     private JobProcessor jobProcessor;
     
-    private State state = State.Stopped;
+    private volatile State state = State.Stopped;
     
     public JobPanel(Configuration configuration, MainFrame frame) {
         this.configuration = configuration;
@@ -511,8 +511,29 @@ public class JobPanel extends JPanel {
     }
     
     void setState(State newState) {
+        State oldState = this.state;
         this.state = newState;
         updateJobActions();
+        if (oldState != newState) {
+            fireJobStateChanged(oldState, newState);
+        }
+    }
+
+    /**
+     * Raise the Job.StateChanged scripting event: the job being started, paused, resumed or
+     * stopped from this panel is otherwise known only to the buttons on it.
+     */
+    private void fireJobStateChanged(State oldState, State newState) {
+        Map<String, Object> globals = new HashMap<>();
+        globals.put("job", job);
+        globals.put("previousState", oldState.name());
+        globals.put("state", newState.name());
+        try {
+            Configuration.get().getScripting().on("Job.StateChanged", globals); //$NON-NLS-1$
+        }
+        catch (Exception e) {
+            Logger.warn(e, "The Job.StateChanged script failed"); //$NON-NLS-1$
+        }
     }
     
     public JTable getPlacementsHolderLocationsTable() {
@@ -562,6 +583,13 @@ public class JobPanel extends JPanel {
 
     public Job getJob() {
         return job;
+    }
+
+    /**
+     * @return the name of the state the job is in: Stopped, Paused, Running, Pausing or Stopping.
+     */
+    public String getJobStateName() {
+        return state.name();
     }
 
     public void setJob(Job job) {
